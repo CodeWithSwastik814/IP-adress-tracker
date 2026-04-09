@@ -1,0 +1,240 @@
+"""
+IP Tracker Server
+-----------------
+Run:  pip install flask
+      python ip_tracker.py
+
+Visit: http://localhost:5000/track
+Admin: http://localhost:5000/admin
+"""
+
+from flask import Flask, request, jsonify, render_template_string
+from datetime import datetime
+
+app = Flask(__name__)
+
+# In-memory log (replace with a DB for persistence)
+visit_log = []
+
+# ── HTML served to the visitor ──────────────────────────────────────────────
+VISITOR_PAGE = """
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+  <title>Link Preview</title>
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;700&display=swap" rel="stylesheet"/>
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+    :root {
+      --bg:    #0a0a0a;
+      --panel: #111111;
+      --border:#1f1f1f;
+      --green: #00ff87;
+      --dim:   #555;
+      --text:  #e0e0e0;
+    }
+
+    body {
+      background: var(--bg);
+      color: var(--text);
+      font-family: 'IBM Plex Mono', monospace;
+      min-height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .card {
+      border: 1px solid var(--border);
+      background: var(--panel);
+      padding: 2.5rem 3rem;
+      max-width: 480px;
+      width: 90%;
+      animation: fadeIn .6s ease both;
+    }
+
+    .tag {
+      font-size: .65rem;
+      letter-spacing: .2em;
+      color: var(--green);
+      margin-bottom: 1.2rem;
+      text-transform: uppercase;
+    }
+
+    h1 {
+      font-size: 1.05rem;
+      font-weight: 700;
+      margin-bottom: .6rem;
+      color: #fff;
+    }
+
+    p { font-size: .8rem; color: var(--dim); line-height: 1.7; }
+
+    .ip-box {
+      margin-top: 1.8rem;
+      border: 1px solid var(--border);
+      padding: 1rem 1.2rem;
+      display: flex;
+      align-items: center;
+      gap: .8rem;
+    }
+
+    .dot {
+      width: 8px; height: 8px;
+      border-radius: 50%;
+      background: var(--green);
+      flex-shrink: 0;
+      animation: pulse 1.4s infinite;
+    }
+
+    .ip-label { font-size: .65rem; color: var(--dim); display: block; margin-bottom: .2rem; }
+    .ip-val   { font-size: 1rem; color: var(--green); }
+
+    @keyframes pulse {
+      0%,100% { opacity:1; }
+      50%      { opacity:.3; }
+    }
+    @keyframes fadeIn {
+      from { opacity:0; transform:translateY(14px); }
+      to   { opacity:1; transform:translateY(0); }
+    }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <div class="tag">// ip_tracker.py &nbsp;·&nbsp; visitor endpoint</div>
+    <h1>You've been logged.</h1>
+    <p>Your visit was recorded by the backend the moment this page loaded.</p>
+
+    <div class="ip-box">
+      <div class="dot"></div>
+      <div>
+        <span class="ip-label">YOUR IP ADDRESS</span>
+        <span class="ip-val">{{ ip }}</span>
+      </div>
+    </div>
+  </div>
+</body>
+</html>
+"""
+
+# ── HTML for the admin panel ─────────────────────────────────────────────────
+ADMIN_PAGE = """
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8"/>
+  <meta name="viewport" content="width=device-width,initial-scale=1"/>
+  <title>Admin — IP Log</title>
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;700&display=swap" rel="stylesheet"/>
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin:0; padding:0; }
+    :root {
+      --bg:#0a0a0a; --panel:#111; --border:#1f1f1f;
+      --green:#00ff87; --dim:#555; --text:#e0e0e0;
+    }
+    body { background:var(--bg); color:var(--text); font-family:'IBM Plex Mono',monospace; padding:2rem; }
+    header { display:flex; align-items:baseline; gap:1.2rem; margin-bottom:2rem; }
+    header h1 { font-size:1rem; color:#fff; }
+    .badge { font-size:.7rem; color:var(--green); border:1px solid var(--green); padding:.15rem .5rem; }
+    table { width:100%; border-collapse:collapse; font-size:.78rem; }
+    th { text-align:left; font-size:.6rem; letter-spacing:.15em; color:var(--dim);
+         border-bottom:1px solid var(--border); padding:.6rem .8rem; }
+    td { padding:.65rem .8rem; border-bottom:1px solid var(--border); color:var(--text); }
+    tr:hover td { background:#151515; }
+    .ip { color:var(--green); }
+    .empty { color:var(--dim); text-align:center; padding:2rem; font-size:.8rem; }
+    .refresh { font-size:.65rem; color:var(--dim); margin-top:1.5rem; }
+    a { color:var(--green); text-decoration:none; }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>// admin · ip log</h1>
+    <span class="badge">{{ visits|length }} visits</span>
+  </header>
+
+  <table>
+    <thead>
+      <tr>
+        <th>#</th>
+        <th>IP ADDRESS</th>
+        <th>TIMESTAMP</th>
+        <th>USER-AGENT</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% if visits %}
+        {% for v in visits|reverse %}
+        <tr>
+          <td>{{ loop.index }}</td>
+          <td class="ip">{{ v.ip }}</td>
+          <td>{{ v.time }}</td>
+          <td style="color:#555;font-size:.7rem;max-width:320px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;">{{ v.agent }}</td>
+        </tr>
+        {% endfor %}
+      {% else %}
+        <tr><td colspan="4" class="empty">No visits yet. Share /track to start logging.</td></tr>
+      {% endif %}
+    </tbody>
+  </table>
+
+  <p class="refresh">Auto-refreshes every 10 s &nbsp;·&nbsp; <a href="/admin">Refresh now</a> &nbsp;·&nbsp; <a href="/api/logs">Raw JSON</a></p>
+  <script>setTimeout(()=>location.reload(), 10000);</script>
+</body>
+</html>
+"""
+
+
+# ─ Routes ─
+@app.route("/track")
+def track():
+    """The URL you share — logs the visitor's IP."""
+    # Respect X-Forwarded-For if behind a proxy/ngrok
+    ip = request.headers.get("X-Forwarded-For", request.remote_addr)
+    ip = ip.split(",")[0].strip()
+
+    entry = {
+        "ip":    ip,
+        "time":  datetime.now().strftime("%Y-%m-%d  %H:%M:%S"),
+        "agent": request.headers.get("User-Agent", "—"),
+    }
+    visit_log.append(entry)
+
+    print(f"[+] New visit  IP={ip}  at {entry['time']}")
+    return render_template_string(VISITOR_PAGE, ip=ip)
+
+
+@app.route("/admin")
+def admin():
+    """Admin dashboard — see all logged IPs."""
+    return render_template_string(ADMIN_PAGE, visits=visit_log)
+
+
+@app.route("/api/logs")
+def api_logs():
+    """Raw JSON endpoint for the log."""
+    return jsonify(visit_log)
+
+
+@app.route("/")
+def index():
+    return (
+        "<pre style='font-family:monospace;background:#0a0a0a;color:#00ff87;"
+        "padding:2rem;min-height:100vh'>"
+        "ip_tracker.py\n\n"
+        "  /track  →  share this URL to log visitor IPs\n"
+        "  /admin  →  view all captured IPs\n"
+        "  /api/logs → raw JSON\n"
+        "</pre>"
+    )
+
+
+if __name__ == "__main__":
+    print("\n  IP Tracker running")
+    print("  Share URL :  http://localhost:5000/track")
+    print("  Admin panel: http://localhost:5000/admin\n")
+    app.run(debug=True, host="0.0.0.0", port=5000)
