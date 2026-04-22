@@ -30,10 +30,10 @@ pip install flask
 ## Usage
 
 ```bash
-python ip_tracker.py
+python ip_tracker.py 
 ```
 
-The server starts on `http://localhost:5000`.
+The server starts on `http://localhost:5000`
 
 | URL | Purpose |
 |---|---|
